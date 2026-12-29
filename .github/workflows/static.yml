@@ -40,8 +40,14 @@ jobs:
         uses: actions/configure-pages@v5
       - name: Extract quiz website
         run: |
-          unzip -q histobot-cropped.zip 'web/*'
-          test -s web/index.html
+          unzip -q histobot-cropped.zip 'web/figures/*'
+          cat > web/index.html <<'HTML'
+          <!doctype html><html lang="ru"><head><meta charset="utf-8">
+          <meta http-equiv="refresh" content="0;url=https://histobot-practice-ru-38.snowysequoia32.chatgpt.site/">
+          <title>Гистобот</title></head><body>
+          <a href="https://histobot-practice-ru-38.snowysequoia32.chatgpt.site/">Открыть Гистобот</a>
+          </body></html>
+          HTML
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
