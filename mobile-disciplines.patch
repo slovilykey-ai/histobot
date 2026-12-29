@@ -1,0 +1,885 @@
+Гистобот — мобильный интерфейс и редактор восьми дисциплин.
+
+Применение в каталоге репозитория:
+  unzip histobot-cropped.zip
+  git apply --ignore-space-change mobile-disciplines.patch
+  mkdir -p dist/server
+  python -X utf8 build.py
+
+--- a/web/app.js
++++ b/web/app.js
+@@ -9,13 +9,7 @@
+ };
+ const view = document.querySelector("#view");
+ const memory = new Map();
+-const favoritesKey="histobot.favorites";
+ const favorites=new Set();
+-try {
+-  for(const id of JSON.parse(localStorage.getItem(favoritesKey))||[]) {
+-    if(Object.hasOwn(bank.questions,id)) favorites.add(id);
+-  }
+-} catch {}
+ function favoriteButton(id,parent=view,afterChange) {
+   const control=add("button","",parent);
+   control.className="favorite";
+@@ -25,8 +19,7 @@
+   }
+   control.onclick=()=>{
+     if(favorites.has(id)) favorites.delete(id); else favorites.add(id);
+-    if(account) syncAccount();
+-    else try { localStorage.setItem(favoritesKey,JSON.stringify([...favorites])); } catch {}
++    syncAccount();
+     refresh();
+     if(afterChange) afterChange();
+   };
+@@ -88,14 +81,7 @@
+ }
+ rebuildCatalog();
+ const mastered=new Set();
+-const masteryPrefix="histobot.mastered.";
+ let profileName="";
+-try {
+-  profileName=localStorage.getItem("histobot.profile.name")||"";
+-  for(const key of Object.keys(localStorage)) {
+-    if(key.startsWith(masteryPrefix)) mastered.add(key.slice(masteryPrefix.length));
+-  }
+-} catch {}
+ const profileLink=document.querySelector("#profile-link");
+ function refreshProfileLink() {
+   const words=profileName.trim().split(/\s+/u);
+@@ -150,7 +136,7 @@
+   }
+ }
+ function home() {
+-  page("Гистология","Разделы");
++  page("Гистология","Разделы",disciplines);
+   button("★ Избранное · "+favorites.size,favoritesPage);
+   catalog();
+ }
+@@ -175,11 +161,12 @@
+   });
+   name.oninput=()=>{save.textContent="Сохранить имя";};
+   add("h2","Общий прогресс");
+-  progress(view,[...new Set([...idsBySection.values()].flat())],"Общий прогресс");
+-  add("p","Вопрос засчитывается после первого правильного ответа. Прогресс сохраняется в этом браузере.");
++  progress(view,Object.keys(bank.questions),"Общий прогресс");
++  add("p","Вопрос засчитывается после первого правильного ответа. Прогресс сохраняется в профиле.");
+   catalog();
+ }
+ function topics(section,topic) {
++  if(subjects.has(section.id)) return subjectPage(section.id);
+   page("Раздел",section.title,home);
+   progress(view,idsBySection.get(section),section.title);
+   for(const item of section.topics) topicRow(view,section,item,item===topic?.parent);
+@@ -351,8 +338,7 @@
+       const correct=isCorrect(q,selected);
+       if(correct && !mastered.has(id)) {
+         mastered.add(id);
+-        if(account) syncAccount();
+-        else try {localStorage.setItem(masteryPrefix+id,"1");} catch {}
++        syncAccount();
+       }
+       feedback.className=correct?"feedback correct":"feedback incorrect";
+       add("strong",correct?"Правильно":"Неправильно",feedback);
+@@ -407,34 +393,16 @@
+   return answer.map(i=>q.options[i]).join(q.type==="ordering"?" → ":", ");
+ }
+ let account=null;
+-const githubSite=location.hostname==="slovilykey-ai.github.io";
+-const serviceUrl=githubSite?"https://histobot-practice-ru-38.snowysequoia32.chatgpt.site/":"./api/";
+-const sessionKey="histobot.telegram.session";
+-let sessionToken="";
+-if(githubSite) {
+-  try {sessionToken=localStorage.getItem(sessionKey)||"";} catch {}
+-}
+-let accountsAvailable=false;
++const accountsAvailable=true;
+ let pending=Promise.resolve(true);
+ const syncNotice=add("p","",document.querySelector("main"));
+ syncNotice.setAttribute("role","status");
+ view.before(syncNotice);
+ async function requestAccount(action,data={}) {
+   const headers={"Content-Type":"application/json"};
+-  if(githubSite && sessionToken) headers.Authorization="Bearer "+sessionToken;
+-  const response=await fetch(serviceUrl+action,{
+-    method:"POST",headers,body:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(20000)
+-  });
++  const response=await fetch("/"+action,{method:"POST",headers,body:JSON.stringify(data)});
++  if(response.status===401){location.replace("/login");throw new Error("Войдите снова");}
+   const result=await response.json();
+-  if(githubSite && (action==="logout" || response.status===401)) {
+-    sessionToken="";
+-    localStorage.removeItem(sessionKey);
+-  }
+-  if(githubSite && result.token) {
+-    sessionToken=result.token;
+-    localStorage.setItem(sessionKey,sessionToken);
+-    delete result.token;
+-  }
+   if(!response.ok) throw new Error(result.error||"Ошибка входа");
+   return result;
+ }
+@@ -457,105 +425,48 @@
+ }
+ function accountControls() {
+   const panel=add("article","");
+-  add("h2",account?"Способы входа":"Войти или создать аккаунт",panel);
+-  const message=add("p","",panel);
+-  message.setAttribute("role","status");
+-  function action(text,run) {
+-    const control=add("button",text,panel);
+-    control.onclick=async()=>{
+-      control.disabled=true;
+-      try {await run();} catch(error) {message.textContent=error.message;}
+-      finally {control.disabled=false;}
+-    };
+-  }
+-  if(account) {
+-    if(githubSite) {
+-      add("p",account.role==="admin"?"Роль · Администратор":"Роль · Пользователь",panel);
+-      if(account.role==="admin") action("Редактор вопросов",openQuestionEditor);
+-    }
+-    add("p",account.methods.map(m=>m==="email"?"Почта":"Telegram").join(" · "),panel);
+-    action("Выйти",async()=>{
+-      await pending;
+-      await requestAccount("logout");
+-      location.reload();
+-    });
+-    if(githubSite || account.methods.length===2) return;
+-  }
+-  if(!githubSite && !account?.methods.includes("email")) {
+-    const email=add("input","",add("label","Электронная почта",panel));
+-    email.type="email";
+-    email.autocomplete="email";
+-    email.required=true;
+-    action("Получить код на почту",async()=>{
+-      if(!email.reportValidity()) return;
+-      await requestAccount("email",{email:email.value});
+-      message.textContent="Проверьте почту. Код действует 5 минут.";
+-    });
+-  }
+-  if(!account?.methods.includes("telegram")) {
+-    const link=add("a","Получить код в @MEDNEXUSQuizBot",panel);
+-    link.href=githubSite?"https://t.me/MEDNEXUSQuizBot?start=site":"https://t.me/MEDNEXUSQuizBot?start=login";
+-    link.target="_blank";
+-    link.rel="noopener noreferrer";
+-    link.style.color="var(--back)";
+-    add("p","В Telegram нажмите «Запустить» или отправьте "+(githubSite?"/site":"/login")+". Затем введите код здесь.",panel);
+-  }
+-  const code=add("input","",add("label",githubSite?"Код из Telegram":"Код из письма или Telegram",panel));
+-  code.inputMode="numeric";
+-  code.autocomplete="one-time-code";
+-  code.maxLength=12;
+-  action(account?"Привязать способ входа":"Войти по коду",async()=>{
+-    if(!/^\d{12}$/.test(code.value.trim())) throw new Error("Введите 12 цифр.");
+-    await pending;
+-    const result=await requestAccount(account?"link":"verify",{code:code.value,id:account?.id});
+-    if(!account && (mastered.size||favorites.size||profileName) &&
+-       confirm("Скопировать прогресс и избранное гостя с этого устройства в аккаунт?")) {
+-      account=result;
+-      profileName=result.name||profileName;
+-      result.mastered.forEach(id=>mastered.add(id));
+-      result.favorites.forEach(id=>favorites.add(id));
+-      if(!await syncAccount()) {profile(home);return;}
+-    }
+-    location.reload();
+-  });
+-}
+-async function initialize() {
+-  if(githubSite) {
+-    profileLink.disabled=true;
+-    try {await loadQuestionChanges();}
+-    catch {
+-      syncNotice.textContent="Не удалось загрузить актуальный банк вопросов. ";
+-      const retry=add("button","Повторить",syncNotice);
+-      retry.onclick=()=>location.reload();
+-      return;
+-    }
+-    profileLink.disabled=false;
+-  }
+-  if(githubSite) accountsAvailable=true;
+-  if(location.protocol!=="file:" && (!githubSite || sessionToken)) {
+-    profileLink.disabled=true;
+-    try {
+-      const data=await requestAccount("me");
+-      accountsAvailable=true;
+-      if(data.id) {
+-        account=data;
+-        profileName=data.name;
+-        mastered.clear();
+-        favorites.clear();
+-        data.mastered.forEach(id=>mastered.add(id));
+-        data.favorites.filter(id=>Object.hasOwn(bank.questions,id)).forEach(id=>favorites.add(id));
+-        refreshProfileLink();
+-      }
+-    } catch {
+-      if(githubSite && sessionToken) {
+-        syncNotice.textContent="Не удалось загрузить профиль. ";
+-        const retry=add("button","Повторить",syncNotice);
+-        retry.onclick=()=>location.reload();
+-        return;
+-      }
+-      syncNotice.textContent="Сейчас доступен гостевой режим.";
+-    }
+-  }
+-  home();
+-}
++  add("p",account.role==="admin"?"Администратор":"Пользователь",panel);
++  if(account.role==="admin") add("button","Редактор вопросов",panel).onclick=()=>openQuestionEditor();
++  add("button","Выйти",panel).onclick=async()=>{
++    try {await pending;await requestAccount("logout");location.replace("/login");}
++    catch(e){syncNotice.textContent=e.message;}
++  };
++}
++function disciplines(){
++  page("Учебный кабинет","Дисциплины");
++  const active=add("button","");active.className="active-subject";
++  add("strong","Гистология",active);
++  add("span","Перейти к тестам",active);
++  active.onclick=home;
++  for(const filled of [true,false]){
++    const items=[...subjects].filter(([id])=>Boolean(questionPools.get(id).length)===filled);
++    if(!items.length) continue;
++    add("h2",filled?"Доступны тесты":"Пока без материалов").className="subject-heading";
++    const grid=add("div","");grid.className="subjects";
++    for(const [id,name] of items) add("button",name,grid).onclick=()=>subjectPage(id);
++  }
++}
++function subjectPage(id){
++  const title=subjects.get(id);
++  const ids=questionPools.get(id);
++  page("Дисциплины",title,disciplines);
++  if(ids.length){
++    progress(view,ids,title);
++    button("Настроить тест",()=>configure({id,title,final:ids},{id,title,questions:ids}),"primary");
++  } else add("p","Пока нет материалов.");
++  if(account.role==="admin") button("Редактор вопросов",()=>openQuestionEditor(id));
++}
++async function initialize(){
++  profileLink.disabled=true;
++  try {
++    account=await requestAccount("me");
++    profileName=account.name;
++    await loadQuestionChanges();
++    account.mastered.forEach(id=>mastered.add(id));
++    account.favorites.filter(id=>Object.hasOwn(bank.questions,id)).forEach(id=>favorites.add(id));
++    refreshProfileLink();
++    disciplines();
++  } catch(e){syncNotice.textContent=e.message;add("button","Повторить",syncNotice).onclick=()=>location.reload();}
++}
++window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
+ initialize();
+--- /dev/null
++++ b/web/auth.html
+@@ -0,0 +1,14 @@
++<!doctype html>
++<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
++<title>Гистобот · Вход</title><link rel="stylesheet" href="/style.css"><script defer src="/auth.js"></script></head>
++<body><main class="auth">
++<header><b class="brand"><span class="cell-mark" aria-hidden="true"></span>Гистобот</b><span class="brand-caption">Медицинский тренажёр</span></header>
++<section class="auth-sheet">
++<nav aria-label="Аккаунт"><a href="/login">Вход</a><a href="/register">Регистрация</a></nav>
++<h1>Вход в тренажёр</h1>
++<form>
++<div><label for="login">Логин</label><input id="login" name="login" required minlength="3" maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false"><p id="login-hint" class="hint" hidden>3–40 символов. Можно использовать буквы, цифры, точку, дефис и подчёркивание.</p></div>
++<div><label for="password">Пароль</label><div class="password-field"><input id="password" name="password" type="password" required maxlength="128" autocomplete="current-password"><button type="button" id="reveal" aria-label="Показать пароль">Показать</button></div><p id="password-hint" class="hint" hidden>Не меньше 12 символов.</p></div>
++<div class="telegram-step"><label for="code">Код из Telegram</label><p id="code-hint" class="hint">Отправьте боту команду <code>/site</code> и вставьте сюда 12 цифр. Код действует 5 минут.</p><a class="bot-link" href="https://t.me/MEDNEXUSQuizBot?start=site" target="_blank" rel="noopener">Открыть Telegram-бота</a><input id="code" name="code" required inputmode="numeric" pattern="[0-9]{12}" maxlength="12" autocomplete="one-time-code" aria-describedby="code-hint"></div>
++<p role="status" class="form-status"></p><button class="primary" type="submit">Войти</button>
++</form></section></main></body></html>
+--- /dev/null
++++ b/web/auth.js
+@@ -0,0 +1,39 @@
++const register = location.pathname === "/register";
++const form = document.querySelector("form");
++const heading = register ? "Создать аккаунт" : "Вход в тренажёр";
++document.querySelector("h1").textContent = heading;
++document.title = heading + " · Гистобот";
++document.querySelector('nav a[href="' + location.pathname + '"]').setAttribute("aria-current", "page");
++const password = form.elements.password;
++if (register) {
++  password.autocomplete = "new-password";
++  password.minLength = 12;
++  for (const name of ["login", "password"]) {
++    document.querySelector("#" + name + "-hint").hidden = false;
++    form.elements[name].setAttribute("aria-describedby", name + "-hint");
++  }
++}
++const reveal = document.querySelector("#reveal");
++reveal.onclick = () => {
++  const show = password.type === "password";
++  password.type = show ? "text" : "password";
++  reveal.textContent = show ? "Скрыть" : "Показать";
++  reveal.setAttribute("aria-label", show ? "Скрыть пароль" : "Показать пароль");
++};
++const submit = form.querySelector('[type="submit"]');
++submit.textContent = register ? "Зарегистрироваться" : "Войти";
++form.onsubmit = async event => {
++  event.preventDefault();
++  const status = form.querySelector('[role="status"]');
++  submit.disabled = true;
++  status.textContent = "Проверяем данные…";
++  try {
++    const response = await fetch(location.pathname, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
++    if (!response.ok) throw new Error((await response.json()).error);
++    location.replace("/");
++  } catch (error) {
++    status.textContent = error instanceof TypeError ? "Проверьте соединение и попробуйте ещё раз." : error.message;
++    submit.disabled = false;
++  }
++};
++try {if(localStorage.getItem("histobot.theme")==="dark") document.documentElement.dataset.theme="dark";} catch {}
+--- a/web/editor.js
++++ b/web/editor.js
+@@ -1,8 +1,13 @@
++const subjects=new Map([
++  ["D01","ТОМ"],["D02","Паразитология"],["D03","История России"],["D04","Гигиена"],
++  ["D05","Микробиология"],["D06","Биохимия"],["D07","Физиология"]
++]);
+ const questionRevisions = new Map();
+ const questionPools = new Map();
+ const poolCode = (prefix,id) => prefix+String(id).padStart(2,"0");
+ 
+ async function loadQuestionChanges() {
++  for(const id of subjects.keys()) questionPools.set(id,[]);
+   for (const section of bank.sections) {
+     questionPools.set(poolCode("S",section.id),section.final);
+     for (const topic of section.topics) questionPools.set(poolCode("T",topic.id),topic.questions);
+@@ -27,54 +32,60 @@
+     }
+     after=batch.after;
+   } while (after);
+-  try {
+-    for (const id of JSON.parse(localStorage.getItem(favoritesKey))||[]) {
+-      if (Object.hasOwn(bank.questions,id)) favorites.add(id);
+-    }
+-  } catch {}
+   rebuildCatalog();
+ }
+ 
+-function openQuestionEditor() {
+-  page("Администратор","Редактор вопросов",()=>profile(home));
++function openQuestionEditor(initialSubject="histology") {
++  page("Администратор","Редактор вопросов",()=>subjects.has(initialSubject)?subjectPage(initialSubject):profile(disciplines));
+   const field=(parent,label,tag="input")=>add(tag,"",add("label",label,parent));
+   function option(select,value,text) { add("option",text,select).value=value; }
++  const subject=field(view,"Дисциплина","select");
++  option(subject,"histology","Гистология");
++  for(const [id,name] of subjects) option(subject,id,name);
++  subject.value=initialSubject;
+   const section=field(view,"Раздел","select");
+   bank.sections.forEach(s=>option(section,s.id,s.title));
+   const pool=field(view,"Тест","select");
+-  const search=field(view,"Поиск по тексту или номеру");
+-  const list=field(view,"Вопрос","select");
+-  const actions=add("div","");
+-  const create=add("button","Добавить вопрос",actions);
+-  const edit=add("button","Изменить вопрос",actions);
+-  const form=add("article","");
+-  form.hidden=true;
+-  function populateList() {
+-    form.hidden=true;
++  const mode=field(view,"Действие","select");
++  option(mode,"new","Добавить вопрос");
++  option(mode,"edit","Изменить или удалить вопрос");
++  const finder=add("div","");
++  const search=field(finder,"Поиск по тексту или номеру");
++  const list=field(finder,"Вопрос","select");
++  const notice=add("p","");notice.setAttribute("role","status");
++  const form=add("article","");form.className="question-editor";
++  function populateList(){
++    const term=search.value.trim().toLocaleLowerCase("ru");
+     list.replaceChildren();
+-    const term=search.value.trim().toLocaleLowerCase("ru");
+-    for (const id of questionPools.get(pool.value)) {
+-      const label=id+" · "+bank.questions[id].text;
+-      if (label.toLocaleLowerCase("ru").includes(term)) option(list,id,label);
+-    }
+-    edit.disabled=!list.value;
+-    if (!list.value) option(list,"","Вопросов не найдено");
+-  }
+-  function selectSection() {
+-    const current=bank.sections.find(s=>s.id===Number(section.value));
++    for(const id of questionPools.get(pool.value)){
++      const text=bank.questions[id].text;
++      if((text+" "+id).toLocaleLowerCase("ru").includes(term))option(list,id,text);
++    }
++    if(!list.value) option(list,"","Вопросов не найдено");
++    if(mode.value==="edit" && !list.value){form.replaceChildren();return;}
++    showForm(mode.value==="edit"?list.value:null);
++  }
++  function selectSection(){
++    const histology=subject.value==="histology";
++    section.parentElement.hidden=!histology;
++    pool.parentElement.hidden=!histology;
+     pool.replaceChildren();
+-    current.topics.forEach(t=>option(pool,poolCode("T",t.id),t.title));
+-    option(pool,poolCode("S",current.id),"Итоговый тест");
++    if(histology){
++      const current=bank.sections.find(s=>s.id===Number(section.value));
++      current.topics.forEach(t=>option(pool,poolCode("T",t.id),t.title));
++      option(pool,poolCode("S",current.id),"Итоговый тест");
++    } else option(pool,subject.value,subjects.get(subject.value));
++    search.value="";
+     populateList();
+   }
+-  section.onchange=selectSection;
++  finder.hidden=true;
++  mode.onchange=()=>{finder.hidden=mode.value==="new";populateList();};
++  subject.onchange=section.onchange=selectSection;
+   pool.onchange=populateList;
+   search.oninput=populateList;
+-  list.onchange=()=>{form.hidden=true;};
++  list.onchange=()=>showForm(list.value);
+   selectSection();
+-  create.onclick=()=>showForm(null);
+-  edit.onclick=()=>showForm(list.value);
+-  function showForm(id) {
++  function showForm(id){
+     const selectedPool=pool.value;
+     const revision=questionRevisions.get(id)||0;
+     const q=bank.questions[id]||{type:"single",difficulty:"basic",correct:[],options:[]};
+@@ -86,30 +97,77 @@
+     const type=field(form,"Формат","select");
+     for (const [v,n] of Object.entries({single:"Один ответ",multiple:"Несколько ответов",matching:"Соответствие",ordering:"Порядок",image_single:"Один ответ по рисунку"})) option(type,v,n);
+     type.value=q.type;
+-    const difficulty=field(form,"Сложность","select");
+-    for (const [v,n] of Object.entries({basic:"Базовая",intermediate:"Средняя",advanced:"Продвинутая"})) option(difficulty,v,n);
+-    difficulty.value=q.difficulty;
+-    const choices=field(form,"Варианты ответа, каждый с новой строки","textarea");
+-    choices.value=q.options.join("\n");
++    const rows=add("fieldset","",form);
++    add("legend","Варианты ответа",rows);
++    const rowList=add("div","",rows);
++    const addRow=add("button","Добавить вариант",rows);
++    function makeRow(value="",checked=false){
++      const row=add("div","",rowList);row.className="answer-edit-row";
++      const pick=add("input","",row);
++      pick.type=type.value==="multiple"?"checkbox":"radio";pick.name="correct-option";
++      pick.checked=checked;
++      const text=add("input","",row);text.type="text";text.value=value;text.maxLength=1200;
++      const remove=add("button","×",row);
++      remove.onclick=()=>{row.remove();labelRows();};
++      labelRows();
++    }
++    function labelRows(){
++      Array.from(rowList.children).forEach((row,i)=>{
++        const [pick,text,remove]=row.children;
++        text.placeholder="Вариант "+(i+1);
++        text.setAttribute("aria-label",text.placeholder);
++        pick.setAttribute("aria-label","Верный вариант "+(i+1));
++        remove.setAttribute("aria-label","Удалить вариант "+(i+1));
++      });
++      addRow.disabled=rowList.children.length>=30;
++    }
++    addRow.onclick=()=>{makeRow();formatChanged();rowList.lastElementChild.children[1].focus();};
++    (q.options.length?q.options:["",""]).forEach((value,i)=>makeRow(value,q.correct.includes(i)));
+     const left=field(form,"Левая колонка, каждый пункт с новой строки","textarea");
+     left.value=(q.left||[]).join("\n");
+-    const answer=field(form,"Номера верных вариантов через запятую, начиная с 1");
++    const answer=field(form,"Номера вариантов через запятую");
+     answer.value=q.correct.map(n=>n+1).join(", ");
+-    const guidance=add("small","",form);
+-    const image=field(form,"Иллюстрация из учебника","select");
++    const guidance=add("p","",rows);
++    const extra=add("details","",form);
++    add("summary","Иллюстрация, сложность и пояснение",extra);
++    const difficulty=field(extra,"Сложность","select");
++    for(const [v,n] of Object.entries({basic:"Базовая",intermediate:"Средняя",advanced:"Продвинутая"})) option(difficulty,v,n);
++    difficulty.value=q.difficulty;
++    const image=field(extra,"Иллюстрация из учебника","select");
+     option(image,"","Без иллюстрации");
+     const images=new Map();
+-    Object.values(bank.questions).forEach(item=>{if(item.image) images.set(item.image,item.source||item.image);});
++    Object.values(bank.questions).forEach(item=>{if(item.image?.startsWith("figures/")) images.set(item.image,item.source||item.image);});
+     for(const [path,label] of images) option(image,path,label+" · "+path.split("/").pop());
++    if(q.image?.startsWith("/uploads/")) option(image,q.image,"Прикреплённая картинка");
++    const file=field(extra,"Своя картинка · JPEG, PNG или WebP, до 5 МБ");
++    file.type="file";file.accept="image/jpeg,image/png,image/webp";
++    const preview=add("img","",extra);
++    preview.alt="Предпросмотр иллюстрации";preview.hidden=!q.image;
++    if(q.image) preview.src=q.image;
++    let blobUrl="";
++    file.onchange=()=>{
++      if(blobUrl) URL.revokeObjectURL(blobUrl);
++      if(file.files[0]) {blobUrl=URL.createObjectURL(file.files[0]);preview.src=blobUrl;preview.hidden=false;image.value="";source.value="";}
++      else {preview.hidden=!image.value;if(image.value)preview.src=image.value;}
++    };
+     image.value=q.image||"";
+-    const source=field(form,"Подпись к иллюстрации");
++    const source=field(extra,"Подпись к иллюстрации");
+     source.value=q.source||"";
+-    image.onchange=()=>{source.value=images.get(image.value)||"";};
+-    const note=field(form,"Пояснение к ответу","textarea");
++    image.onchange=()=>{file.value="";preview.hidden=!image.value;if(image.value)preview.src=image.value;source.value=images.get(image.value)||"";};
++    const note=field(extra,"Пояснение к ответу","textarea");
+     note.value=q.note||"";
+     function formatChanged() {
+       left.parentElement.hidden=type.value!=="matching";
+-      guidance.textContent=({matching:"Укажи ответ для каждого пункта левой колонки по порядку.",ordering:"Перечисли все варианты в правильном порядке.",image_single:"Выбери иллюстрацию и укажи один верный вариант."})[type.value]||"Оставь поле пустым, если ни один вариант не подходит.";
++      const complex=["matching","ordering"].includes(type.value);
++      answer.parentElement.hidden=!complex;
++      for(const row of rowList.children){
++        const pick=row.children[0];
++        pick.hidden=complex;
++        row.classList.toggle("no-pick",complex);
++        pick.type=type.value==="multiple"?"checkbox":"radio";
++      }
++      if(type.value==="image_single") extra.open=true;
++      guidance.textContent=({matching:"Для каждой строки слева укажи номер соответствующего варианта.",ordering:"Укажи номера вариантов в правильном порядке.",image_single:"Отметь верный ответ и прикрепи иллюстрацию."})[type.value]||"Отметь верные варианты. Оставь без отметки, если ни один ответ не подходит.";
+     }
+     type.onchange=formatChanged;
+     formatChanged();
+@@ -119,17 +177,43 @@
+     const remove=id?add("button","Удалить вопрос",form):null;
+     const lines=input=>input.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+     async function write(operation) {
+-      const question={text:prompt.value.trim(),type:type.value,difficulty:difficulty.value,options:lines(choices),
+-        correct:answer.value.trim()?answer.value.trim().split(/[,\s]+/).map(n=>Number(n)-1):[]};
++      const options=Array.from(rowList.children,row=>row.children[1].value.trim());
++      const complex=["matching","ordering"].includes(type.value);
++      const correct=complex?(answer.value.trim()?answer.value.trim().split(/[,\s]+/).map(n=>Number(n)-1):[]):
++        Array.from(rowList.children).flatMap((row,i)=>row.children[0].checked?[i]:[]);
++      const question={text:prompt.value.trim(),type:type.value,difficulty:difficulty.value,options,correct};
++      if(operation!=="delete" && (!question.text || !options.length || options.some(v=>!v))){
++        message.textContent="Введи текст вопроса и заполни или удали пустые варианты.";return;
++      }
+       if(type.value==="matching") question.left=lines(left);
+       if(image.value) question.image=image.value;
+-      if(image.value && source.value.trim()) question.source=source.value.trim();
++      if((image.value || file.files.length) && source.value.trim()) question.source=source.value.trim();
+       if(note.value.trim()) question.note=note.value.trim();
+       save.disabled=true;
+       if(remove) remove.disabled=true;
+       try {
+-        await requestAccount("question-write",{operation,id,pool:selectedPool,revision,question});
+-        location.reload();
++        if(operation!=="delete" && file.files[0]){
++          const picture=file.files[0];
++          if(picture.size>5*1024*1024) throw new Error("Максимальный размер файла — 5 МБ.");
++          const res=await fetch("/upload",{method:"POST",body:picture});
++          const data=await res.json();
++          if(!res.ok) throw new Error(data.error);
++          question.image=data.path;
++        }
++        const result=await requestAccount("question-write",{operation,id,pool:selectedPool,revision,question});
++        const ids=questionPools.get(selectedPool);
++        questionRevisions.set(result.id,result.revision);
++        if(operation==="delete"){
++          ids.splice(ids.indexOf(result.id),1);delete bank.questions[result.id];
++          favorites.delete(result.id);mastered.delete(result.id);
++        } else {
++          bank.questions[result.id]=question;
++          if(!ids.includes(result.id)) ids.push(result.id);
++        }
++        rebuildCatalog();
++        populateList();
++        notice.textContent=operation==="delete"?"Вопрос удалён.":"Вопрос сохранён.";
++        notice.scrollIntoView({block:"nearest"});
+       } catch(error) {
+         message.textContent=error.message;
+         save.disabled=false;
+@@ -140,6 +224,6 @@
+     if(remove) remove.onclick=()=>{
+       if(confirm("Удалить этот вопрос из теста для всех пользователей?")) write("delete");
+     };
+-    prompt.focus();
++
+   }
+ }
+--- a/web/index.html
++++ b/web/index.html
+@@ -5,7 +5,7 @@
+ } catch {}
+ </script><link rel="stylesheet" href="style.css?v=editor-20261227"><script defer src="bank.js"></script><script defer src="order.js"></script><script defer src="editor.js?v=editor-20261227"></script><script defer src="app.js?v=editor-20261227"></script></head>
+ <body><main><header>
+-<b class="brand"><span aria-hidden="true">◉</span> Гистобот</b>
++<b class="brand"><span class="cell-mark" aria-hidden="true"></span> Гистобот</b>
+ <button id="theme-toggle" type="button" aria-pressed="false">Тёмная тема</button>
+ <button id="profile-link" type="button"><span id="avatar" aria-hidden="true"></span><span id="profile-label">Мой профиль</span></button>
+ </header><section id="view" aria-live="polite"></section></main></body></html>
+--- a/web/style.css
++++ b/web/style.css
+@@ -120,3 +120,67 @@
+ 
+ main > p:empty { display:none; }
+ label textarea { display:block; width:100%; min-height:6em; resize:vertical; margin:6px 0 14px; padding:10px; font:inherit; border:1px solid var(--field); border-radius:8px; background:var(--surface); color:var(--ink); } [hidden] { display:none !important; }
++
++/* A restrained palette drawn from violet histology stains. */
++:root{
++  --page:#f5f4f8;--surface:#fff;--ink:#272437;--muted:#615d70;
++  --accent:#613c78;--back:#56336f;--brand:#613c78;--field:#92899e;
++  --border:#d9d4e0;--line:#ded9e4;--selected:#ede6f4;
++}
++:root[data-theme="dark"]{
++  --page:#1c1923;--surface:#282431;--ink:#f6f1fa;--muted:#c6bed0;
++  --accent:#754c8b;--back:#e2c3f2;--brand:#e2c3f2;--field:#998fa5;
++  --border:#504859;--line:#4e4656;--selected:#403449;
++}
++main{padding-inline:max(1rem,env(safe-area-inset-left)) max(1rem,env(safe-area-inset-right));padding-bottom:max(2rem,env(safe-area-inset-bottom))}
++.brand{font:700 1.2rem/1.2 system-ui,sans-serif;letter-spacing:-.04em}
++.cell-mark{display:inline-block;width:1.85rem;height:1.85rem;flex:none;border:2px solid var(--brand);border-radius:58% 42% 55% 45%;background:radial-gradient(ellipse at 42% 52%,var(--brand) 0 18%,transparent 20%),radial-gradient(circle at 68% 35%,var(--brand) 0 6%,transparent 8%),var(--selected)}
++button,summary,#profile-link,#theme-toggle{min-height:44px}
++summary{align-content:center}
++:where(a,button,input,textarea,select,summary):focus-visible{outline:3px solid var(--back);outline-offset:3px}
++input,select,textarea{max-width:100%;font-size:1rem}
++.auth{max-width:34rem;margin-inline:auto}
++.auth header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:0 0 1rem}
++.brand-caption{font-size:.875rem;font-weight:500;color:var(--muted);text-align:end;text-wrap:balance}
++.auth-sheet{margin:1.5rem auto 0;background:var(--surface);border:1px solid var(--border);padding:clamp(1rem,4vw,2rem);border-radius:1.4rem}
++.auth nav{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--page);border:1px solid var(--border);border-radius:.8rem}
++.auth nav a{display:grid;place-items:center;min-height:44px;border-radius:.55rem;color:var(--muted);text-decoration:none;font-size:1rem}
++.auth nav [aria-current]{background:var(--surface);color:var(--back);box-shadow:0 1px 4px #24133520;font-weight:700}
++.auth h1{font-size:clamp(2rem,6vw,2.65rem);margin:1.25rem 0}
++.auth form{display:grid;gap:1rem}
++.auth label{font-weight:650;margin:0 0 .35rem}
++.auth input{display:block;width:100%;min-height:48px;padding:.6rem .8rem;background:var(--surface);color:var(--ink);font:inherit;font-size:1rem;border:1px solid var(--field);border-radius:.65rem}
++.auth .hint{font-size:.875rem;color:var(--muted);line-height:1.5;margin:.35rem 0 0}
++.password-field{position:relative}
++.password-field input{padding-inline-end:6rem}
++.password-field button{position:absolute;inset:2px 2px 2px auto;width:auto;margin:0;padding:0 .7rem;border:0;background:transparent;color:var(--back);font-weight:650;font-size:.875rem}
++.telegram-step{padding:1rem;border-radius:.8rem;background:var(--page)}
++.bot-link{display:inline-flex;align-items:center;min-height:44px;margin:.125rem 0 .25rem;color:var(--back);font-weight:650;text-underline-offset:.2em}
++#code{font-variant-numeric:tabular-nums;letter-spacing:.12em}
++.auth .primary{font-weight:700;margin:0;padding:.75rem}
++.form-status{margin:0;color:var(--ink);border-inline-start:3px solid var(--accent);padding-inline-start:.75rem}
++.form-status:empty{display:none}
++.active-subject{position:relative;isolation:isolate;overflow:hidden;display:grid;gap:.5rem;border:0;padding:1.45rem;border-radius:1rem;background:#513364;color:white}
++.active-subject strong{font:600 1.8rem/1.2 Georgia,serif}
++.active-subject span{font-size:1rem}
++.active-subject::after{content:"";position:absolute;z-index:-1;right:-1.3rem;top:-3rem;width:8rem;height:10rem;border-radius:50%;background:repeating-radial-gradient(ellipse at 55% 48%,transparent 0 12px,#ffffff25 13px 14px,transparent 15px 20px);transform:rotate(29deg)}
++.subject-heading{font-size:1rem;color:var(--muted);margin:1.35rem 0 .65rem}
++.subjects{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.5rem}
++.subjects button{margin:0;min-height:48px;padding:.75rem 1rem;overflow-wrap:anywhere}
++@media(max-width:440px){
++ .auth main{padding-top:1rem}
++ .auth-sheet{margin-top:1rem}
++ .auth header{gap:.65rem}
++ #theme-toggle{min-height:44px}
++ small{margin-top:1rem}
++ .progress-group{padding:.65rem .75rem}
++}
++
++.question-editor fieldset{margin:1rem 0;padding:.75rem;min-width:0;border:1px solid var(--border);border-radius:.7rem}
++.question-editor legend,.question-editor summary{font-weight:650}
++.answer-edit-row{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;margin-bottom:.5rem}
++.answer-edit-row.no-pick{grid-template-columns:minmax(0,1fr) 44px}
++.answer-edit-row input[type=text]{min-width:0;width:100%;min-height:44px;padding:.5rem;border:1px solid var(--field);border-radius:.5rem;color:var(--ink);background:var(--surface);font:inherit}
++.answer-edit-row input:is([type=radio],[type=checkbox]){width:24px;height:24px;margin:10px;accent-color:var(--accent)}
++.answer-edit-row button{margin:0;padding:0;text-align:center;border:0;background:transparent}
++.question-editor details{padding:.75rem;border:1px solid var(--border);border-radius:.7rem}
+--- /dev/null
++++ b/src/server.js
+@@ -0,0 +1,175 @@
++const uploadPath = /^\/uploads\/[a-f0-9-]{36}\.(?:jpg|png|webp)$/;
++const encoder = new TextEncoder();
++
++const poolPattern = /^(?:T(?:0[1-9]|[12]\d|3[0-2])|S0[1-6]|D0[1-7])$/;
++const originalId = /^[TS]\d{2}-(?:0(?:0[1-9]|[1-9]\d)|100)$/;
++const customId = /^Q-[a-f0-9-]{36}$/;
++
++function validQuestion(q) {
++  const text = (value, limit) => typeof value === "string" && value.trim().length > 0 && value.length <= limit;
++  const lines = values => Array.isArray(values) && values.length > 0 && values.length <= 30 && values.every(v => text(v, 1200));
++  if (!q || !text(q.text, 4000) || !["basic","intermediate","advanced"].includes(q.difficulty) ||
++      !lines(q.options) || !Array.isArray(q.correct) || q.correct.length > 30 ||
++      !q.correct.every(i => Number.isInteger(i) && i >= 0 && i < q.options.length)) return false;
++  if (Object.keys(q).some(k => !["text","type","options","correct","difficulty","left","image","source","note"].includes(k))) return false;
++  if (q.note !== undefined && !text(q.note,4000) || q.source !== undefined && !text(q.source,1000)) return false;
++  if (q.image !== undefined && !(typeof q.image === "string" && (uploadPath.test(q.image) || /^figures\/[\w.-]+\.(?:png|jpg|webp)$/i.test(q.image)))) return false;
++  if (q.type === "matching") return lines(q.left) && q.correct.length === q.left.length;
++  if (q.left !== undefined || new Set(q.correct).size !== q.correct.length) return false;
++  if (q.type === "ordering") return q.correct.length === q.options.length;
++  if (q.type === "image_single") return !!q.image && q.correct.length === 1;
++  return q.type === "multiple" || (q.type === "single" && q.correct.length <= 1);
++}
++
++async function hash(value) {
++  const bytes = await crypto.subtle.digest("SHA-256", encoder.encode(value));
++  return Array.from(new Uint8Array(bytes), n=>n.toString(16).padStart(2,"0")).join("");
++}
++
++async function handle(request, env) {
++  const {pathname:path,origin}=new URL(request.url);
++  const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"};
++  const reply=(data,status=200)=>Response.json(data,{status,headers});
++  const error=(message,status=400)=>reply({error:message},status);
++  const operator=path==="/issue" || path==="/account-role";
++  const db=env.DB;
++  const now=Math.floor(Date.now()/1000);
++  const statement=(sql,...args)=>db.prepare(sql).bind(...args);
++  const cookie=(request.headers.get("Cookie")||"").match(/(?:^|; *)__Host-histobot=([a-f0-9-]{72})(?:;|$)/);
++  const digest=cookie?await hash("v2:"+cookie[1]):"";
++  const session=digest?await statement("SELECT uid FROM sessions WHERE digest=? AND expires>?",digest,now).first():null;
++  const uid=session?.uid;
++  function asset(name) {
++    const mime=name.endsWith(".html")?"text/html":name.endsWith(".css")?"text/css":"application/javascript";
++    return new Response(assets[name],{headers:{...headers,"Content-Type":mime+"; charset=utf-8"}});
++  }
++  if(request.method==="GET"){
++    if(["/auth.js","/style.css"].includes(path))return asset(path);
++    if(["/login","/register"].includes(path))return uid?Response.redirect(origin+"/",303):asset("/auth.html");
++    if(!uid)return path==="/"?Response.redirect(origin+"/login",303):error("Требуется вход",401);
++    if(path==="/")return asset("/index.html");
++    if(Object.hasOwn(assets,path))return asset(path);
++    if(/^\/figures\/[\w.-]+\.(?:png|jpg|webp)$/i.test(path))return Response.redirect("https://slovilykey-ai.github.io/histobot"+path,302);
++    if(uploadPath.test(path)){
++      const object=await env.BUCKET.get(path.slice(1));
++      if(!object)return error("Файл не найден",404);
++      return new Response(object.body,{headers:{...headers,"Content-Type":object.httpMetadata.contentType}});
++    }
++    return error("Страница не найдена",404);
++  }
++  if(request.method!=="POST")return error("Метод недоступен",405);
++  if(!operator && request.headers.get("Origin")!==origin)return error("Источник отклонён",403);
++  if(!env.BOT_BRIDGE_KEY)return error("Сервис входа недоступен",503);
++  if(path==="/upload"){
++    if(!uid)return error("Требуется вход",401);
++    if(!await statement("SELECT uid FROM administrators WHERE uid=?",uid).first())return error("Нужны права администратора",403);
++    const max=5*1024*1024;
++    if(Number(request.headers.get("Content-Length"))>max)return error("Файл больше 5 МБ",413);
++    const data=new Uint8Array(await request.arrayBuffer());
++    if(data.length>max)return error("Файл больше 5 МБ",413);
++    const magic=(...bytes)=>bytes.every((b,i)=>data[i]===b);
++    const ext=magic(255,216,255)?"jpg":magic(137,80,78,71,13,10,26,10)?"png":magic(82,73,70,70)&&String.fromCharCode(...data.slice(8,12))==="WEBP"?"webp":"";
++    if(!ext)return error("Выберите JPEG, PNG или WebP");
++    const key="uploads/"+crypto.randomUUID()+"."+ext;
++    await env.BUCKET.put(key,data,{httpMetadata:{contentType:ext==="jpg"?"image/jpeg":"image/"+ext}});
++    return reply({path:"/"+key});
++  }
++  if(Number(request.headers.get("Content-Length"))>160000)return error("Слишком большой запрос",413);
++  const body=await request.json().catch(()=>null);
++  if(!body || typeof body!=="object")return error("Неверный запрос");
++  if (operator) {
++    if (await hash(request.headers.get("Authorization")||"")!==await hash("Bearer "+env.BOT_BRIDGE_KEY)) return error("Доступ закрыт",403);
++    if (path==="/account-role") {
++      if (!/^[a-f0-9]{64}$/.test(body.uid) || !["admin","user"].includes(body.role)) return error("Проверь данные");
++      await (body.role==="admin"
++        ? statement("INSERT OR IGNORE INTO administrators(uid) VALUES(?)",body.uid)
++        : statement("DELETE FROM administrators WHERE uid=?",body.uid)).run();
++      return reply({role:body.role});
++    }
++    if (!/^[0-9]{12}$/.test(body.code) || !/^[a-f0-9]{64}$/.test(body.uid)) return error("Неверный код");
++    await db.batch([
++      statement("DELETE FROM sessions WHERE expires<=?",now),
++      statement("DELETE FROM logins WHERE expires<=?",now),
++      statement("DELETE FROM attempts WHERE expires<=?",now),
++      statement("INSERT OR REPLACE INTO logins(digest,uid,expires) VALUES(?,?,?)",await hash(env.BOT_BRIDGE_KEY+body.code),body.uid,now+300)
++    ]);
++    return reply({ok:true});
++  }
++  if(path==="/login" || path==="/register"){
++    const login=typeof body.login==="string"?body.login.trim().toLowerCase():"";
++    if(!/^[a-zа-яё0-9._-]{3,40}$/u.test(login) || typeof body.password!=="string" ||
++       body.password.length<12 || body.password.length>128 || typeof body.code!=="string" || !/^\d{12}$/.test(body.code))
++      return error("Проверьте логин, пароль (от 12 до 128 символов) и код из 12 цифр.");
++    const bucket=await hash((request.headers.get("CF-Connecting-IP")||"shared")+":"+Math.floor(now/300));
++    const rate=await statement("INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits",bucket,now+300).first();
++    if(rate.hits>30)return error("Попробуйте через пять минут",429);
++    const issued=await statement("DELETE FROM logins WHERE digest=? AND expires>? RETURNING uid",await hash(env.BOT_BRIDGE_KEY+body.code),now).first();
++    if(!issued)return error("Код неверный или истёк. Получите новый код у бота.",401);
++    const existing=await statement("SELECT * FROM credentials WHERE uid=?",issued.uid).first();
++    const register=path==="/register";
++    if(register && existing)return error("Этот Telegram уже зарегистрирован. Выберите вход и получите новый код.",409);
++    if(!register && existing?.login!==login)return error("Данные входа не совпали. Получите новый код.",401);
++    const salt=existing?.salt||crypto.randomUUID();
++    const key=await crypto.subtle.importKey("raw",encoder.encode(body.password),"PBKDF2",false,["deriveBits"]);
++    const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",iterations:100000,salt:encoder.encode(salt)},key,256);
++    const verifier=await hash(env.BOT_BRIDGE_KEY+":"+Array.from(new Uint8Array(bits)).join(","));
++    if(register){
++      const saved=await statement("INSERT INTO credentials VALUES(?,?,?,?) ON CONFLICT DO NOTHING RETURNING uid",issued.uid,login,salt,verifier).first();
++      if(!saved)return error("Логин или Telegram уже используется. Получите новый код.",409);
++    }else if(existing.verifier!==verifier)return error("Данные входа не совпали. Получите новый код.",401);
++    const token=crypto.randomUUID()+crypto.randomUUID();
++    await db.batch([statement("INSERT OR IGNORE INTO profiles(id) VALUES(?)",issued.uid),
++      statement("INSERT INTO sessions VALUES(?,?,?)",await hash("v2:"+token),issued.uid,now+30*86400)]);
++    headers["Set-Cookie"]="__Host-histobot="+token+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000";
++    return reply({ok:true});
++  }
++  if(!uid)return error("Требуется вход",401);
++  if(path==="/logout"){
++    await statement("DELETE FROM sessions WHERE digest=?",digest).run();
++    headers["Set-Cookie"]="__Host-histobot=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
++    return reply({});
++  }
++  if (path === "/questions") {
++    const after = typeof body.after === "string" ? body.after : "";
++    const {results} = await statement("SELECT id,pool,question,revision FROM question_changes WHERE id>? ORDER BY id LIMIT 40",after).all();
++    return reply({changes:results.map(r=>({...r,question:JSON.parse(r.question)})),after:results.length === 40 ? results.at(-1).id : null});
++  }
++  const admin = !!await statement("SELECT uid FROM administrators WHERE uid=?",uid).first();
++  if (path === "/question-write") {
++    if (!admin) return error("Нужны права администратора",403);
++    const {operation,pool,revision,question} = body;
++    if (!["create","update","delete"].includes(operation) || !poolPattern.test(pool) ||
++        !Number.isSafeInteger(revision) || revision < 0 || (operation !== "delete" && !validQuestion(question))) return error("Проверь поля вопроса");
++    const id = operation === "create" ? "Q-"+crypto.randomUUID() : body.id;
++    const base = originalId.test(id) && id.slice(0,3) === pool;
++    if (!base && !customId.test(id)) return error("Неизвестный вопрос");
++    const value = operation === "delete" ? null : JSON.stringify(question);
++    let updated;
++    if (revision === 0 && (base || operation === "create")) {
++      updated = await statement("INSERT INTO question_changes VALUES(?,?,?,1) ON CONFLICT(id) DO NOTHING RETURNING revision",id,pool,value).first();
++    } else if (operation !== "create" && revision > 0) {
++      updated = await statement("UPDATE question_changes SET question=?,revision=revision+1 WHERE id=? AND pool=? AND revision=? AND question IS NOT NULL RETURNING revision",value,id,pool,revision).first();
++    }
++    if (!updated) return error("Вопрос уже изменён. Обнови страницу перед повторной правкой.",409);
++    return reply({id,revision:updated.revision});
++  }
++  if(path==="/save") {
++    const valid=ids=>Array.isArray(ids)&&ids.length<=10000&&ids.every(id=>typeof id==="string"&&(originalId.test(id)||customId.test(id)));
++    if(body.id!==uid || !Number.isSafeInteger(body.revision) || typeof body.name!=="string" || body.name.length>48 ||
++       !valid(body.mastered) || !valid(body.favorites)) return error("Проверьте данные профиля");
++    const updated=await statement("UPDATE profiles SET name=?,mastered=?,favorites=?,revision=revision+1 WHERE id=? AND revision=? RETURNING revision",
++      body.name.trim(),JSON.stringify([...new Set(body.mastered)]),JSON.stringify([...new Set(body.favorites)]),uid,body.revision).first();
++    if(!updated) return error("Профиль изменился на другом устройстве. Обновите страницу.",409);
++    return reply(updated);
++  }
++  if(path!=="/me") return error("Запрос не найден",404);
++  const profile=await statement("SELECT * FROM profiles WHERE id=?",uid).first();
++  return reply({...profile,role:admin?"admin":"user",mastered:JSON.parse(profile.mastered),favorites:JSON.parse(profile.favorites),methods:["telegram"]});
++}
++
++export default {
++  async fetch(request,env) {
++    try {return await handle(request,env);}
++    catch {return Response.json({error:"Сервис входа временно недоступен"},{status:503,headers:{"Cache-Control":"no-store"}});}
++  }
++};
+--- /dev/null
++++ b/build.py
+@@ -0,0 +1,5 @@
++from pathlib import Path
++import json
++root = Path(__file__).parent
++assets = {"/" + f.name: f.read_text() for f in (root / "web").iterdir() if f.is_file()}
++(root / "dist/server/index.js").write_text("const assets=" + json.dumps(assets, ensure_ascii=False) + ";\n" + (root / "src/server.js").read_text())
+--- /dev/null
++++ b/drizzle/0001_accounts.sql
+@@ -0,0 +1,7 @@
++CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', mastered TEXT NOT NULL DEFAULT '[]', favorites TEXT NOT NULL DEFAULT '[]', revision INTEGER NOT NULL DEFAULT 0);
++--> statement-breakpoint
++CREATE TABLE IF NOT EXISTS logins (digest TEXT PRIMARY KEY, uid TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL);
++--> statement-breakpoint
++CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, uid TEXT NOT NULL, expires INTEGER NOT NULL);
++--> statement-breakpoint
++CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires INTEGER NOT NULL);
+--- /dev/null
++++ b/drizzle/0002_questions.sql
+@@ -0,0 +1,8 @@
++CREATE TABLE IF NOT EXISTS administrators (uid TEXT PRIMARY KEY);
++--> statement-breakpoint
++CREATE TABLE IF NOT EXISTS question_changes (
++  id TEXT PRIMARY KEY,
++  pool TEXT NOT NULL,
++  question TEXT,
++  revision INTEGER NOT NULL
++);
+--- /dev/null
++++ b/drizzle/0003_credentials.sql
+@@ -0,0 +1,6 @@
++CREATE TABLE credentials (
++  uid TEXT PRIMARY KEY,
++  login TEXT NOT NULL UNIQUE,
++  salt TEXT NOT NULL,
++  verifier TEXT NOT NULL
++);
